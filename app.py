@@ -1,13 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-Дашборд: заказы бондового склада (Uzum) — Streamlit
-Запуск:       streamlit run app.py
-Зависимости:  pip install -U "streamlit>=1.50" pandas openpyxl xlsxwriter pdfplumber requests plotly
+Дашборд: заказы бондового склада (Uzum) — Streamlit. Дизайн «M Cosmetic Dark v2».
+Источник данных — всегда Google Таблица (доступ «Все, у кого есть ссылка — читатель»).
+Запуск:  streamlit run app.py
+requirements.txt: streamlit>=1.50, pandas, openpyxl, xlsxwriter, pdfplumber, requests, plotly
 """
+import html
 import io
+import numbers
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from string import Template
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pdfplumber
@@ -16,73 +22,150 @@ import requests
 import streamlit as st
 
 # ═════════════════════════ НАСТРОЙКИ ═════════════════════════
-DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1GfRdpsd-9bUkSGcHE_pEQZ_Z0fHmUEBsH9Wuzhz7a8U/edit?gid=0#gid=0"
+SHEET_URL = "https://docs.google.com/spreadsheets/d/1GfRdpsd-9bUkSGcHE_pEQZ_Z0fHmUEBsH9Wuzhz7a8U/edit?gid=0#gid=0"
 HIDE_SELLERS = ["UZUM TEST SELLER"]          # тестовые данные — нигде не показываем
-RED = "#E30613"
-PALETTE = [RED, "#1F1F1F", "#8E8E93", "#FF7A85", "#9E000C", "#C7C7CC", "#5A5A5F", "#FFB3B9"]
+CACHE_SECONDS = 300
+TZ = ZoneInfo("Asia/Tashkent")
 PDF_WORKERS = 8
+MAX_HTML_ROWS = 400                           # строк в таблице на экране (в Excel — все)
 
-C_STAGE, C_ORDER, C_CREATED, C_SHIP = "Этап", "Номер заказа", "Создан", "Дата отгрузки"
+C_STAGE, C_ORDER, C_TRACK = "Этап", "Номер заказа", "Трек-код"
+C_CREATED = "Создан"
 C_SELLER, C_QTY, C_SUM = "Продавец", "Штук", "Стоимость продажи, сум"
 C_INV, C_TPO = "Ссылка на счёт на оплату", "Ссылка на ТПО"
 REQUIRED = [C_STAGE, C_ORDER, C_CREATED, C_SELLER, C_QTY, C_SUM]
 
-METRICS = {                                   # название -> (колонка, агрегат)
-    "Заказы": (C_ORDER, "nunique"),
-    "Штук": (C_QTY, "sum"),
-    "Сумма, сум": (C_SUM, "sum"),
-}
+METRICS = {"Заказы": (C_ORDER, "nunique"), "Штук": (C_QTY, "sum"), "Сумма, сум": (C_SUM, "sum")}
 GRANS = {"День": "Дни", "Неделя": "Недели", "Месяц": "Месяцы"}
 MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 
+PAGES = ["Сводная по продавцам", "ТПО и счета", "Заказы"]
+NAV_ICONS = {"Сводная по продавцам": "📊", "ТПО и счета": "🧾", "Заказы": "📦"}
+
+# Палитра «M Cosmetic Dark»
+P = dict(ink="#EEF0FA", paper="#070A1A", card="#0D1126", line="#1E2548", mute="#8C93B5", done="#34C27A",
+         left="#F2A23D", track="#1A1F3D", head="#121733", accent="#E256A8", accent_soft="#3A1F4A",
+         accent_ink="#F5A9D6", side="#090C1E", g1="#E0338F", g2="#8B3DFF", glow="rgba(224,51,143,.35)")
+COLORWAY = ["#E0338F", "#8B3DFF", "#3B9CFF", "#17B8A6", "#F2A23D", "#34C27A", "#8C93B5", "#FF7A85"]
+
 st.set_page_config(page_title="Бонд · Uzum — заказы", page_icon="📦", layout="wide")
 
-CSS = f"""
+CSS = Template("""
 <style>
-.stApp {{ background:#F5F5F7; }}
-header[data-testid="stHeader"] {{ background:transparent; }}
-.block-container {{ padding-top:1.2rem; max-width:1550px; }}
-section[data-testid="stSidebar"] {{ background:#fff; border-right:1px solid #ececec; }}
-.mg-hero {{ background:linear-gradient(135deg,{RED} 0%,#B8000F 100%); color:#fff; border-radius:22px;
-  padding:22px 30px; margin-bottom:18px; box-shadow:0 10px 28px rgba(227,6,19,.28); }}
-.mg-hero h1 {{ margin:0; font-size:1.8rem; font-weight:800; color:#fff; padding:0; }}
-.mg-hero p  {{ margin:4px 0 0; opacity:.9; font-size:.95rem; }}
-.mg-kpi {{ background:#fff; border-radius:18px; padding:16px 18px; border-left:6px solid {RED};
-  box-shadow:0 2px 12px rgba(0,0,0,.06); height:100%; }}
-.mg-kpi .l {{ color:#7a7a80; font-size:.74rem; text-transform:uppercase; letter-spacing:.05em; font-weight:600; }}
-.mg-kpi .v {{ color:#1c1c1e; font-size:1.65rem; font-weight:800; line-height:1.25; }}
-.mg-card-title {{ font-size:1.15rem; font-weight:800; color:#1c1c1e; margin:18px 0 6px; }}
-.stTabs [data-baseweb="tab-list"] {{ gap:8px; }}
-.stTabs [data-baseweb="tab"] {{ background:#fff; border-radius:999px; padding:8px 20px; font-weight:700;
-  box-shadow:0 1px 4px rgba(0,0,0,.06); height:auto; }}
-.stTabs [aria-selected="true"] {{ background:{RED}; }}
-.stTabs [aria-selected="true"] p {{ color:#fff !important; }}
-.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display:none; }}
-.stButton > button, .stDownloadButton > button {{ border-radius:999px; background:{RED}; color:#fff; border:0;
-  font-weight:700; padding:.5rem 1.3rem; }}
-.stButton > button:hover, .stDownloadButton > button:hover {{ background:#B8000F; color:#fff; border:0; }}
-div[data-testid="stDataFrame"] {{ border-radius:14px; overflow:hidden; box-shadow:0 2px 10px rgba(0,0,0,.05); }}
-span[data-baseweb="tag"] {{ background:{RED} !important; }}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html, body, .stApp, .stApp button, .stApp input { font-family:'Inter', sans-serif; }
+.stApp { color:$ink; color-scheme:dark;
+  background: radial-gradient(1100px 560px at 75% -8%, rgba(139,61,255,.16), transparent 60%),
+              radial-gradient(800px 480px at 8% 0%, rgba(224,51,143,.11), transparent 55%), $paper; }
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbarActions"],
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"] { display:none !important; }
+header[data-testid="stHeader"] { background:transparent; }
+.block-container { max-width:1280px; padding:1rem 1rem 3rem; }
+.stApp p, .stApp label, .stApp li, .stApp [data-testid="stWidgetLabel"] p,
+.stApp [data-testid="stMarkdownContainer"] p { color:$ink; }
+.stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] p { color:$mute; }
+
+/* кнопки и поля */
+.stApp .stButton > button, .stApp .stDownloadButton > button {
+  background:$card; color:$ink; border:1px solid $line; border-radius:12px; font-weight:600; }
+.stApp .stButton > button:hover, .stApp .stDownloadButton > button:hover { border-color:$accent; color:$accent; }
+.stApp .stButton > button p, .stApp .stDownloadButton > button p { color:inherit; }
+.stApp .stDownloadButton > button { background:linear-gradient(135deg,$g1,$g2); color:#fff; border:none;
+  box-shadow:0 8px 24px $glow; }
+.stApp .stDownloadButton > button:hover { color:#fff; filter:brightness(1.08); }
+.stApp [data-baseweb="select"] > div, .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"], .stApp input {
+  background:$card !important; color:$ink !important; border-color:$line !important; border-radius:12px !important; }
+.stApp [data-baseweb="select"] * { color:$ink !important; }
+.stApp [data-baseweb="select"] svg { fill:$mute !important; }
+.stApp [data-baseweb="tag"] { background:$accent !important; }
+.stApp [data-baseweb="tag"] * { color:#fff !important; }
+[data-baseweb="popover"] ul, [data-baseweb="popover"] li, [data-baseweb="menu"], [data-baseweb="calendar"] {
+  background:$card !important; color:$ink !important; }
+[data-baseweb="popover"] li * { color:$ink !important; }
+[data-baseweb="popover"] li:hover, [data-baseweb="popover"] li[aria-selected="true"] { background:$accent_soft !important; }
+.stApp [data-testid="stAlert"] { background:$card; border:1px solid $line; border-radius:12px; }
+.stApp [data-testid="stRadio"] label p { color:$ink; }
+
+/* боковая панель */
+section[data-testid="stSidebar"] { width:270px !important; min-width:270px !important; background:$side;
+                                   border-right:1px solid $line; }
+[data-testid="stSidebar"] > div:first-child { padding-top:.6rem; }
+[data-testid="stSidebar"] .stButton > button {
+  justify-content:flex-start; gap:12px; text-align:left; background:transparent; border:1px solid transparent;
+  color:$mute; border-radius:12px; padding:.66rem .9rem; font-weight:600; }
+[data-testid="stSidebar"] .stButton > button:hover { background:$head; color:$ink; border-color:$line; }
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+  background:linear-gradient(135deg,$g1,$g2); color:#fff; border:none; box-shadow:0 8px 24px $glow; }
+[data-testid="stSidebar"] .stButton > button[kind="primary"] p { color:#fff; }
+.side-h { font-size:.68rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:$mute; margin:16px 0 6px; }
+.sidecard { margin-top:14px; padding:12px 14px; border-radius:14px; border:1px solid rgba(52,194,122,.35);
+            background:linear-gradient(135deg, rgba(30,158,92,.22), rgba(30,158,92,.04)); font-size:.75rem; color:$mute; }
+.sidecard b { display:flex; align-items:center; gap:7px; color:$ink; font-size:.84rem; margin-bottom:3px; }
+.sidecard i { width:7px; height:7px; border-radius:50%; background:#34C27A; box-shadow:0 0 8px #34C27A; display:inline-block;
+              animation:livepulse 1.4s ease-in-out infinite; }
+@keyframes livepulse { 0% { opacity:1; } 50% { opacity:.35; } 100% { opacity:1; } }
+
+/* шапка страницы */
+.top { display:flex; flex-direction:column; gap:2px; margin-bottom:14px; }
+.top .crumb { font-size:.8rem; color:$mute; }
+.top h1 { font-size:1.75rem; font-weight:800; letter-spacing:-0.02em; margin:0; padding:0; color:$ink; }
+.top h1 span { background:linear-gradient(135deg,$g1,$g2); -webkit-background-clip:text; background-clip:text;
+               -webkit-text-fill-color:transparent; }
+.top .upd { font-size:.8rem; color:$mute; }
+.sec { font-weight:800; font-size:1.05rem; margin:20px 0 8px; color:$ink; }
+
+/* KPI */
+.kpi { background:$card; border:1px solid $line; border-radius:16px; padding:14px 16px; min-height:104px;
+       display:flex; gap:14px; align-items:center; }
+.kpi .ico { width:42px; height:42px; border-radius:13px; flex:none; display:flex; align-items:center; justify-content:center;
+            font-size:1.2rem; background:linear-gradient(135deg,$g1,$g2); box-shadow:0 8px 20px $glow; }
+.kpi .v { font-size:1.65rem; font-weight:800; letter-spacing:-0.02em; line-height:1.1; color:$ink; }
+.kpi .l { font-size:.8rem; font-weight:600; margin-top:3px; color:$mute; }
+
+/* таблицы */
+.tbl-wrap { max-height:70vh; overflow:auto; border:1px solid $line; border-radius:16px; background:$card; }
+table.tbl { border-collapse:collapse; width:100%; font-size:.84rem; color:$ink; }
+.tbl th { position:sticky; top:0; z-index:2; background:$head; text-align:left; padding:10px 12px; font-weight:700;
+          white-space:nowrap; color:$ink; border-bottom:1px solid $line; }
+.tbl td { padding:8px 12px; border-top:1px solid $line; vertical-align:top; color:$ink; white-space:nowrap; }
+.tbl .num { text-align:right; font-variant-numeric:tabular-nums; }
+.tbl th.num { text-align:right; }
+.tbl tr:hover td { background:$head; }
+.tbl tr.total td { font-weight:800; background:$head; border-top:2px solid $line; }
+.tbl td.tc { font-weight:800; }
+.tbl td.first { font-weight:700; }
+.tbl.stick td:first-child, .tbl.stick th:first-child { position:sticky; left:0; background:$head; z-index:3; }
+.tbl a { color:$accent; font-weight:700; text-decoration:none; }
+.tbl-note { font-size:.76rem; color:$mute; margin:6px 2px 0; }
+
+/* вкладки */
+.stTabs [data-baseweb="tab-list"] { gap:8px; border-bottom:none; }
+.stTabs [data-baseweb="tab"] { background:$card; border:1px solid $line; border-radius:999px; padding:6px 18px;
+                               font-weight:700; height:auto; }
+.stTabs [data-baseweb="tab"] p { color:$mute; }
+.stTabs [aria-selected="true"] { background:linear-gradient(135deg,$g1,$g2); border-color:transparent; }
+.stTabs [aria-selected="true"] p { color:#fff !important; }
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display:none; }
 </style>
-"""
+""").safe_substitute(P)
 
 
 # ═════════════════════════ УТИЛИТЫ ═════════════════════════
 def fmt(x):
-    if pd.isna(x):
+    if x is None or pd.isna(x):
         return ""
-    return f"{x:,.0f}".replace(",", " ")
+    return f"{x:,.0f}".replace(",", "\u00a0")
 
 
-def kpi(label, value):
-    return f'<div class="mg-kpi"><div class="l">{label}</div><div class="v">{value}</div></div>'
+def kpi(icon, label, value):
+    return f'<div class="kpi"><div class="ico">{icon}</div><div><div class="v">{value}</div><div class="l">{label}</div></div></div>'
 
 
 def to_excel(sheets: dict) -> bytes:
-    """dict {имя листа: DataFrame} -> xlsx (красная шапка, автоширина, фильтр)."""
+    """dict {имя листа: DataFrame} -> xlsx (шапка в цвет дашборда, автоширина, фильтр)."""
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="dd.mm.yyyy hh:mm") as w:
-        hdr = w.book.add_format({"bold": True, "bg_color": RED, "font_color": "#FFFFFF",
+        hdr = w.book.add_format({"bold": True, "bg_color": "#8B3DFF", "font_color": "#FFFFFF",
                                  "border": 1, "text_wrap": True, "valign": "vcenter"})
         for name, d in sheets.items():
             name = re.sub(r"[\[\]:*?/\\]", " ", name)[:31]
@@ -104,6 +187,60 @@ def dl(label, sheets, filename, key):
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+def _cell(col, v, plain, zero_dash):
+    """-> (текст html, это число?)"""
+    if v is None or (not isinstance(v, (list, tuple)) and pd.isna(v)):
+        return "", False
+    if isinstance(v, pd.Timestamp):
+        return v.strftime("%d.%m.%Y %H:%M"), False
+    if isinstance(v, str):
+        if str(col).startswith("Ссылка") and v.startswith("http"):
+            return f'<a href="{html.escape(v, quote=True)}" target="_blank">PDF</a>', False
+        return html.escape(v), False
+    if isinstance(v, numbers.Real) and not isinstance(v, bool):
+        if col in plain:
+            return str(int(v)), False
+        if zero_dash and v == 0:
+            return "–", True
+        if float(v).is_integer():
+            return fmt(v), True
+        s = f"{v:,.2f}".replace(",", "\u00a0").replace(".", ",").rstrip("0").rstrip(",")
+        return s, True
+    return html.escape(str(v)), False
+
+
+def html_table(df, total_row=False, total_col=False, zero_dash=False, stick=False, plain=(C_ORDER,)):
+    cols = list(df.columns)
+    rows = []
+    for _, r in df.head(MAX_HTML_ROWS).iterrows():
+        is_tot = total_row and str(r.iloc[0]) == "Итого"
+        tds = []
+        for j, c in enumerate(cols):
+            txt, is_num = _cell(c, r[c], plain, zero_dash)
+            cls = ["num"] if is_num else []
+            if j == 0:
+                cls.append("first")
+            if total_col and j == len(cols) - 1:
+                cls.append("tc")
+            tds.append(f'<td class="{" ".join(cls)}">{txt}</td>')
+        rows.append(f'<tr class="{"total" if is_tot else ""}">{"".join(tds)}</tr>')
+    head = "".join(f"<th>{html.escape(str(c))}</th>" for c in cols)
+    out = (f'<div class="tbl-wrap"><table class="tbl{" stick" if stick else ""}"><thead><tr>{head}</tr></thead>'
+           f'<tbody>{"".join(rows)}</tbody></table></div>')
+    if len(df) > MAX_HTML_ROWS:
+        out += f'<div class="tbl-note">Показаны первые {MAX_HTML_ROWS} из {len(df)} строк — в Excel выгружаются все.</div>'
+    st.markdown(out, unsafe_allow_html=True)
+
+
+def style_fig(fig, height=360):
+    fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(family="Inter", color=P["ink"]), height=height, colorway=COLORWAY,
+                      margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_xaxes(gridcolor=P["line"], zerolinecolor=P["line"])
+    fig.update_yaxes(gridcolor=P["line"], zerolinecolor=P["line"])
+    return fig
+
+
 # ═════════════════════════ ЗАГРУЗКА ДАННЫХ ═════════════════════════
 def sheet_export_url(url):
     m = re.search(r"/d/([\w-]+)", url)
@@ -113,14 +250,13 @@ def sheet_export_url(url):
     return f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=xlsx&gid={g.group(1) if g else 0}"
 
 
-@st.cache_data(ttl=300, show_spinner="Загружаю таблицу из Google…")
+@st.cache_data(ttl=CACHE_SECONDS, show_spinner="Загружаю таблицу из Google…")
 def load_google(url):
     r = requests.get(sheet_export_url(url), timeout=90)
     r.raise_for_status()
     if not r.content.startswith(b"PK"):
-        raise ValueError("Google вернул не Excel. Откройте доступ «Все, у кого есть ссылка — читатель» "
-                         "или загрузите файл вручную.")
-    return pd.read_excel(io.BytesIO(r.content))
+        raise ValueError("Google вернул не Excel. Откройте доступ «Все, у кого есть ссылка — читатель».")
+    return pd.read_excel(io.BytesIO(r.content)), datetime.now(TZ).strftime("%d.%m.%Y %H:%M")
 
 
 def prepare(df):
@@ -130,9 +266,7 @@ def prepare(df):
     if miss:
         st.error(f"В таблице нет колонок: {', '.join(miss)}")
         st.stop()
-    for c in (C_CREATED, C_SHIP):
-        if c in df.columns:
-            df[c] = pd.to_datetime(df[c], errors="coerce")
+    df[C_CREATED] = pd.to_datetime(df[C_CREATED], errors="coerce")
     for c in (C_QTY, C_SUM):
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
     for c in df.columns:                      # смешанные типы (напр. трек-код) -> строки
@@ -167,12 +301,12 @@ def period_label(ts, gran):
     return f"{MONTHS[ts.month - 1]} {ts.year}"
 
 
-def build_pivot(df, date_col, gran, metric):
+def build_pivot(df, gran, metric):
     col, how = METRICS[metric]
-    d = df.dropna(subset=[date_col]).copy()
+    d = df.dropna(subset=[C_CREATED]).copy()
     if d.empty:
         return pd.DataFrame(), pd.DataFrame(), []
-    d["_p"] = period_start(d[date_col], gran)
+    d["_p"] = period_start(d[C_CREATED], gran)
     long = d.groupby([C_SELLER, "_p"])[col].agg(how).reset_index(name="v")
     order_ts = sorted(long["_p"].unique())
     long["Период"] = long["_p"].apply(lambda t: period_label(pd.Timestamp(t), gran))
@@ -320,21 +454,22 @@ def has_link(s):
 
 
 def build_pdf_df(df, kind, col, store):
+    """Номер заказа + Трек-код + Продавец + все данные из PDF + ссылка."""
     rows = []
     sub = df[has_link(df[col])]
-    for o, sel, u in zip(sub[C_ORDER], sub[C_SELLER], sub[col]):
+    tracks = sub[C_TRACK] if C_TRACK in sub.columns else [None] * len(sub)
+    for o, tr, sel, u in zip(sub[C_ORDER], tracks, sub[C_SELLER], sub[col]):
         data = store.get((kind, u))
         if data is not None:
-            rows.append({C_ORDER: o, C_SELLER: sel, **data, "Ссылка": u})
-    out = pd.DataFrame(rows)
+            rows.append({C_ORDER: o, C_TRACK: tr, C_SELLER: sel, **data, "Ссылка": u})
+    out = pd.DataFrame(rows, columns=None if rows else [C_ORDER, C_TRACK, C_SELLER, "Ссылка"])
     if "Ошибка" in out.columns:                       # «Ошибка» — в конец
         out = out[[c for c in out.columns if c != "Ошибка"] + ["Ошибка"]]
     return out
 
 
-# ═════════════════════════ ВКЛАДКИ ═════════════════════════
-def tab_summary(df, date_col):
-    st.markdown('<div class="mg-card-title">Итого по продавцам</div>', unsafe_allow_html=True)
+# ═════════════════════════ СТРАНИЦЫ ═════════════════════════
+def page_summary(df):
     ss = seller_summary(df)
     tot = pd.DataFrame([{
         C_SELLER: "Итого", "Заказов": ss["Заказов"].sum(), "Штук": ss["Штук"].sum(),
@@ -343,76 +478,68 @@ def tab_summary(df, date_col):
         "Средний чек, сум": round(ss["Сумма, сум"].sum() / max(ss["Заказов"].sum(), 1)),
     }])
     ss_full = pd.concat([ss, tot], ignore_index=True)
+
+    st.markdown('<div class="sec">Итого по продавцам</div>', unsafe_allow_html=True)
     c1, c2 = st.columns([3, 2])
     with c1:
-        st.dataframe(ss_full, width="stretch", hide_index=True, column_config={
-            "Заказов": st.column_config.NumberColumn(format="%d"),
-            "Штук": st.column_config.NumberColumn(format="%d"),
-            "Сумма, сум": st.column_config.NumberColumn(format="%d"),
-            "Средний чек, сум": st.column_config.NumberColumn(format="%d"),
-            "Первый заказ": st.column_config.DatetimeColumn(format="DD.MM.YYYY HH:mm"),
-            "Последний заказ": st.column_config.DatetimeColumn(format="DD.MM.YYYY HH:mm"),
-        })
+        html_table(ss_full, total_row=True)
     with c2:
         fig = px.bar(ss.sort_values("Сумма, сум"), x="Сумма, сум", y=C_SELLER, orientation="h",
-                     color_discrete_sequence=[RED], text="Заказов")
+                     color_discrete_sequence=[P["g1"]], text="Заказов")
         fig.update_traces(texttemplate="%{text} зак.", textposition="outside")
-        fig.update_layout(template="plotly_white", height=340, margin=dict(l=0, r=10, t=10, b=0),
-                          yaxis_title=None, xaxis_title="Сумма, сум")
-        st.plotly_chart(fig, width="stretch")
+        fig.update_layout(yaxis_title=None, xaxis_title="Сумма, сум")
+        st.plotly_chart(style_fig(fig, 330), width="stretch")
 
-    st.markdown('<div class="mg-card-title">Динамика по продавцам</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sec">Динамика по продавцам</div>', unsafe_allow_html=True)
     metric = st.radio("Показатель", list(METRICS), horizontal=True, key="metric")
     tabs = st.tabs([f"📅 {GRANS[g]}" for g in GRANS])
-    all_sheets = {"Итого по продавцам": ss_full}
     for tb, gran in zip(tabs, GRANS):
         with tb:
-            pv, long, order = build_pivot(df, date_col, gran, metric)
+            pv, long, order = build_pivot(df, gran, metric)
             if pv.empty:
-                st.info("Нет данных для выбранной даты.")
+                st.info("Нет данных.")
                 continue
             fig = px.bar(long, x="Период", y="v", color=C_SELLER, barmode="stack",
-                         category_orders={"Период": order}, color_discrete_sequence=PALETTE,
-                         labels={"v": metric})
-            fig.update_layout(template="plotly_white", height=380, margin=dict(l=0, r=0, t=10, b=0),
-                              legend=dict(orientation="h", y=-0.25, title=None), xaxis_title=None)
-            st.plotly_chart(fig, width="stretch")
-            st.dataframe(pv.style.format(lambda x: fmt(x) if x else "–"), width="stretch")
+                         category_orders={"Период": order}, color_discrete_sequence=COLORWAY, labels={"v": metric})
+            fig.update_layout(legend=dict(orientation="h", y=-0.25, title=None), xaxis_title=None)
+            st.plotly_chart(style_fig(fig, 380), width="stretch")
+            html_table(pv.reset_index(), total_row=True, total_col=True, zero_dash=True, stick=True)
+            st.write("")
             dl(f"⬇️ Excel: {GRANS[gran]} · {metric}", {f"{GRANS[gran]} · {metric}": pv.reset_index()},
                f"svodnaya_{gran.lower()}_{metric.split(',')[0].lower()}.xlsx", key=f"dl_{gran}_{metric}")
-    # все 9 сводных (3 периода × 3 показателя) в одном файле
+
+    sp = stage_pivot(df)
+    st.markdown('<div class="sec">Этапы по продавцам (кол-во заказов)</div>', unsafe_allow_html=True)
+    html_table(sp.reset_index(), total_row=True, total_col=True, zero_dash=True, stick=True)
+
+    all_sheets = {"Итого по продавцам": ss_full}
     for gran in GRANS:
         for mt in METRICS:
-            p, _, _ = build_pivot(df, date_col, gran, mt)
+            p, _, _ = build_pivot(df, gran, mt)
             if not p.empty:
                 all_sheets[f"{GRANS[gran]} · {mt}"] = p.reset_index()
-    sp = stage_pivot(df)
     all_sheets["Этапы по продавцам"] = sp.reset_index()
-
-    st.markdown('<div class="mg-card-title">Этапы по продавцам (кол-во заказов)</div>', unsafe_allow_html=True)
-    st.dataframe(sp, width="stretch")
-    st.divider()
+    st.write("")
     dl("⬇️ Все сводные — один Excel (по дням / неделям / месяцам × заказы / штуки / сумма)",
        all_sheets, "svodnye_po_prodavcam.xlsx", key="dl_all_pivots")
 
 
-def tab_pdf(df):
+def page_pdf(df):
     store = pdf_store()
     targets = []
     for kind, col in (("tpo", C_TPO), ("inv", C_INV)):
         if col in df.columns:
-            sub = df[has_link(df[col])]
-            targets += [(kind, u) for u in sub[col]]
+            targets += [(kind, u) for u in df[has_link(df[col])][col]]
     uniq = list(dict.fromkeys(targets))
     todo = [x for x in uniq if x not in store]
     n_tpo = sum(1 for k, _ in uniq if k == "tpo")
     n_inv = sum(1 for k, _ in uniq if k == "inv")
 
     c = st.columns(4)
-    c[0].markdown(kpi("ТПО со ссылкой", fmt(n_tpo)), unsafe_allow_html=True)
-    c[1].markdown(kpi("Счетов со ссылкой", fmt(n_inv)), unsafe_allow_html=True)
-    c[2].markdown(kpi("Уже извлечено", fmt(len(uniq) - len(todo))), unsafe_allow_html=True)
-    c[3].markdown(kpi("Осталось извлечь", fmt(len(todo))), unsafe_allow_html=True)
+    c[0].markdown(kpi("🧾", "ТПО со ссылкой", fmt(n_tpo)), unsafe_allow_html=True)
+    c[1].markdown(kpi("💳", "Счетов со ссылкой", fmt(n_inv)), unsafe_allow_html=True)
+    c[2].markdown(kpi("✅", "Уже извлечено", fmt(len(uniq) - len(todo))), unsafe_allow_html=True)
+    c[3].markdown(kpi("⏳", "Осталось извлечь", fmt(len(todo))), unsafe_allow_html=True)
     st.write("")
 
     if todo and st.button(f"📥 Извлечь данные из PDF ({len(todo)} шт.)", key="parse_pdf"):
@@ -435,108 +562,91 @@ def tab_pdf(df):
         st.info("Нажмите «Извлечь данные из PDF» — данные появятся здесь.")
         return
 
-    sheets = {}
+    # одна Excel-выгрузка, две вкладки
+    dl("⬇️ Excel: ТПО + Счета на оплату (одна книга, две вкладки)",
+       {"ТПО": tpo, "Счета на оплату": inv}, "tpo_i_scheta.xlsx", key="dl_pdf_all")
     t1, t2 = st.tabs(["🧾 ТПО (БКО)", "💳 Счета на оплату"])
     with t1:
         if tpo.empty:
             st.info("Данных по ТПО пока нет.")
         else:
-            st.dataframe(tpo, width="stretch", hide_index=True)
-            dl("⬇️ Excel: ТПО", {"ТПО": tpo}, "tpo.xlsx", key="dl_tpo")
-            sheets["ТПО"] = tpo
+            html_table(tpo)
     with t2:
         if inv.empty:
             st.info("Данных по счетам пока нет.")
         else:
-            st.dataframe(inv, width="stretch", hide_index=True)
-            dl("⬇️ Excel: счета на оплату", {"Счета на оплату": inv}, "scheta.xlsx", key="dl_inv")
-            sheets["Счета на оплату"] = inv
-    if not tpo.empty and not inv.empty:
-        sheets["ТПО + счёт"] = tpo.merge(inv, on=[C_ORDER, C_SELLER], how="outer", suffixes=(" (ТПО)", " (счёт)"))
-    st.divider()
-    dl("⬇️ Общая выгрузка: ТПО + счета (один Excel, листы: ТПО / Счета / ТПО + счёт)",
-       sheets, "tpo_i_scheta.xlsx", key="dl_pdf_all")
+            html_table(inv)
 
 
-def tab_orders(df):
-    st.markdown('<div class="mg-card-title">Все заказы по фильтрам</div>', unsafe_allow_html=True)
-    cfg = {}
-    for col in (C_TPO, C_INV):
-        if col in df.columns:
-            cfg[col] = st.column_config.LinkColumn(col, display_text="PDF")
-    cfg[C_SUM] = st.column_config.NumberColumn(format="%d")
-    cfg[C_ORDER] = st.column_config.NumberColumn(format="%d")
-    st.dataframe(df, width="stretch", hide_index=True, column_config=cfg)
+def page_orders(df):
+    st.markdown('<div class="sec">Все заказы по фильтрам</div>', unsafe_allow_html=True)
+    html_table(df)
+    st.write("")
     dl("⬇️ Excel: заказы", {"Заказы": df}, "zakazy.xlsx", key="dl_orders")
 
 
 # ═════════════════════════ ПРИЛОЖЕНИЕ ═════════════════════════
 def main():
     st.markdown(CSS, unsafe_allow_html=True)
-    st.markdown('<div class="mg-hero"><h1>📦 Заказы бондового склада · Uzum</h1>'
-                '<p>Сводная по продавцам · динамика по дням, неделям и месяцам · данные из ТПО и счетов</p></div>',
-                unsafe_allow_html=True)
+    st.session_state.setdefault("page", PAGES[0])
 
-    # ── источник данных
-    with st.sidebar:
-        st.markdown("### Источник данных")
-        src = st.radio("Откуда брать", ["Google Таблица", "Файл Excel"], label_visibility="collapsed")
-        raw = None
-        if src == "Google Таблица":
-            url = st.text_input("Ссылка на таблицу", DEFAULT_SHEET_URL)
-            if st.button("🔄 Обновить данные"):
-                load_google.clear()
-            try:
-                raw = load_google(url)
-            except Exception as e:  # noqa
-                st.error(f"Не удалось загрузить: {e}")
-                st.info("Переключитесь на «Файл Excel» и загрузите выгрузку вручную.")
-        else:
-            up = st.file_uploader("Файл .xlsx", type=["xlsx"])
-            if up:
-                raw = pd.read_excel(up)
-    if raw is None:
+    try:
+        raw, loaded_at = load_google(SHEET_URL)
+    except Exception as e:  # noqa
+        st.error(f"Не удалось загрузить Google Таблицу: {e}")
         st.stop()
     df = prepare(raw)
 
-    # ── фильтры
+    # ── боковая панель: меню, статус, фильтры
     with st.sidebar:
-        st.markdown("### Фильтры")
+        for p_ in PAGES:
+            if st.button(f"{NAV_ICONS[p_]}  {p_}", key=f"nav_{p_}", width="stretch",
+                         type="primary" if st.session_state.page == p_ else "secondary"):
+                st.session_state.page = p_
+                st.rerun()
+        st.markdown(f'<div class="sidecard"><b><i></i>Данные актуальные</b>обновлено {loaded_at}</div>',
+                    unsafe_allow_html=True)
+        if st.button("🔄  Обновить данные", key="refresh", width="stretch"):
+            load_google.clear()
+            st.rerun()
+
+        st.markdown('<div class="side-h">Фильтры</div>', unsafe_allow_html=True)
         d = df[C_CREATED].dropna().dt.date
         mn, mx = d.min(), d.max()
         rng = st.date_input("Период (дата создания)", (mn, mx), min_value=mn, max_value=mx)
         rng = tuple(rng) if isinstance(rng, (tuple, list)) else (rng,)
-        d1, d2 = (rng[0], rng[-1])
+        d1, d2 = rng[0], rng[-1]
         sellers = sorted(df[C_SELLER].unique())
         sel = st.multiselect("Продавцы", sellers, default=sellers)
         stages = sorted(df[C_STAGE].dropna().unique(), key=stage_key)
         stg = st.multiselect("Этапы", stages, default=stages)
-        date_opts = [c for c in (C_CREATED, C_SHIP) if c in df.columns]
-        date_col = st.radio("Группировать периоды по дате", date_opts, horizontal=False)
 
-    m = (df[C_CREATED].dt.date.between(d1, d2)) & df[C_SELLER].isin(sel) & df[C_STAGE].isin(stg)
+    m = df[C_CREATED].dt.date.between(d1, d2) & df[C_SELLER].isin(sel) & df[C_STAGE].isin(stg)
     f = df[m].reset_index(drop=True)
+
+    page = st.session_state.page
+    st.markdown(f'<div class="top"><div class="crumb">Бонд · Uzum</div><h1><span>{page}</span></h1>'
+                f'<div class="upd">Обновлено {loaded_at} · заказов в выборке: {fmt(len(f))}</div></div>',
+                unsafe_allow_html=True)
     if f.empty:
         st.warning("По выбранным фильтрам данных нет.")
         st.stop()
 
-    # ── KPI
-    k = st.columns(5)
     n_ord = f[C_ORDER].nunique()
-    k[0].markdown(kpi("Заказов", fmt(n_ord)), unsafe_allow_html=True)
-    k[1].markdown(kpi("Штук", fmt(f[C_QTY].sum())), unsafe_allow_html=True)
-    k[2].markdown(kpi("Сумма, сум", fmt(f[C_SUM].sum())), unsafe_allow_html=True)
-    k[3].markdown(kpi("Продавцов", fmt(f[C_SELLER].nunique())), unsafe_allow_html=True)
-    k[4].markdown(kpi("Средний чек, сум", fmt(f[C_SUM].sum() / max(n_ord, 1))), unsafe_allow_html=True)
+    k = st.columns(5)
+    k[0].markdown(kpi("📦", "Заказов", fmt(n_ord)), unsafe_allow_html=True)
+    k[1].markdown(kpi("🔢", "Штук", fmt(f[C_QTY].sum())), unsafe_allow_html=True)
+    k[2].markdown(kpi("💰", "Сумма, сум", fmt(f[C_SUM].sum())), unsafe_allow_html=True)
+    k[3].markdown(kpi("🏷️", "Продавцов", fmt(f[C_SELLER].nunique())), unsafe_allow_html=True)
+    k[4].markdown(kpi("🧮", "Средний чек, сум", fmt(f[C_SUM].sum() / max(n_ord, 1))), unsafe_allow_html=True)
     st.write("")
 
-    t1, t2, t3 = st.tabs(["📊 Сводная по продавцам", "🧾 ТПО и счета (PDF)", "📦 Заказы"])
-    with t1:
-        tab_summary(f, date_col)
-    with t2:
-        tab_pdf(f)
-    with t3:
-        tab_orders(f)
+    if page == PAGES[0]:
+        page_summary(f)
+    elif page == PAGES[1]:
+        page_pdf(f)
+    else:
+        page_orders(f)
 
 
 if __name__ == "__main__":
