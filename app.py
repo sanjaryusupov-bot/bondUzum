@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Дашборд: заказы бондового склада (Uzum) — Streamlit. Дизайн «M Cosmetic Dark v2».
+Дашборд: заказы бондового склада (Uzum) — Streamlit. Дизайн «Uzum Light».
 Источник данных — всегда Google Таблица (доступ «Все, у кого есть ссылка — читатель»).
 Запуск:  streamlit run app.py
 requirements.txt: streamlit>=1.50, pandas, openpyxl, xlsxwriter, pdfplumber, requests, plotly
@@ -50,11 +50,11 @@ MONTHS = ["янв", "фев", "мар", "апр", "май", "июн", "июл", 
 PAGES = ["Сводная по продавцам", "ТПО и счета", "Заказы"]
 NAV_ICONS = {"Сводная по продавцам": "📊", "ТПО и счета": "🧾", "Заказы": "📦"}
 
-# Палитра «M Cosmetic Dark»
-P = dict(ink="#EEF0FA", paper="#070A1A", card="#0D1126", line="#1E2548", mute="#8C93B5", done="#34C27A",
-         left="#F2A23D", track="#1A1F3D", head="#121733", accent="#E256A8", accent_soft="#3A1F4A",
-         accent_ink="#F5A9D6", side="#090C1E", g1="#E0338F", g2="#8B3DFF", glow="rgba(224,51,143,.35)")
-COLORWAY = ["#E0338F", "#8B3DFF", "#3B9CFF", "#17B8A6", "#F2A23D", "#34C27A", "#8C93B5", "#FF7A85"]
+# Палитра «Uzum Light»: лавандовый фон, фирменный фиолетовый, фиолетовая шапка
+P = dict(ink="#1D1233", paper="#F3EEFF", card="#FFFFFF", line="#E3D9FA", mute="#6F6591", done="#12C48B",
+         left="#FF9F1C", track="#EDE4FF", head="#F0E9FF", accent="#7000FF", accent_soft="#EADCFF",
+         accent_ink="#5A00D1", side="#FFFFFF", g1="#7000FF", g2="#A24DFF", glow="rgba(112,0,255,.28)")
+COLORWAY = ["#7000FF", "#FF3D9A", "#00B8D9", "#FFB300", "#12C48B", "#3D7BFF", "#A24DFF", "#FF6B4A"]
 
 st.set_page_config(page_title="Бонд · Uzum — заказы", page_icon="📦", layout="wide")
 
@@ -62,9 +62,9 @@ CSS = Template("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 html, body, .stApp, .stApp button, .stApp input { font-family:'Inter', sans-serif; }
-.stApp { color:$ink; color-scheme:dark;
-  background: radial-gradient(1100px 560px at 75% -8%, rgba(139,61,255,.16), transparent 60%),
-              radial-gradient(800px 480px at 8% 0%, rgba(224,51,143,.11), transparent 55%), $paper; }
+.stApp { color:$ink; color-scheme:light;
+  background: radial-gradient(1000px 520px at 85% -10%, rgba(162,77,255,.22), transparent 60%),
+              radial-gradient(800px 480px at 0% 0%, rgba(112,0,255,.10), transparent 55%), $paper; }
 #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stToolbarActions"],
 [data-testid="stAppDeployButton"], [data-testid="stMainMenu"] { display:none !important; }
 header[data-testid="stHeader"] { background:transparent; }
@@ -75,16 +75,16 @@ header[data-testid="stHeader"] { background:transparent; }
 
 /* кнопки и поля */
 .stApp .stButton > button, .stApp .stDownloadButton > button {
-  background:$card; color:$ink; border:1px solid $line; border-radius:12px; font-weight:600; }
+  background:$card; color:$ink; border:1.5px solid $line; border-radius:12px; font-weight:600; }
 .stApp .stButton > button:hover, .stApp .stDownloadButton > button:hover { border-color:$accent; color:$accent; }
 .stApp .stButton > button p, .stApp .stDownloadButton > button p { color:inherit; }
 .stApp .stDownloadButton > button { background:linear-gradient(135deg,$g1,$g2); color:#fff; border:none;
-  box-shadow:0 8px 24px $glow; }
+  box-shadow:0 8px 22px $glow; }
 .stApp .stDownloadButton > button:hover { color:#fff; filter:brightness(1.08); }
 .stApp [data-baseweb="select"] > div, .stApp [data-baseweb="input"], .stApp [data-baseweb="base-input"], .stApp input {
   background:$card !important; color:$ink !important; border-color:$line !important; border-radius:12px !important; }
 .stApp [data-baseweb="select"] * { color:$ink !important; }
-.stApp [data-baseweb="select"] svg { fill:$mute !important; }
+.stApp [data-baseweb="select"] svg { fill:$accent !important; }
 .stApp [data-baseweb="tag"] { background:$accent !important; }
 .stApp [data-baseweb="tag"] * { color:#fff !important; }
 [data-baseweb="popover"] ul, [data-baseweb="popover"] li, [data-baseweb="menu"], [data-baseweb="calendar"] {
@@ -93,53 +93,62 @@ header[data-testid="stHeader"] { background:transparent; }
 [data-baseweb="popover"] li:hover, [data-baseweb="popover"] li[aria-selected="true"] { background:$accent_soft !important; }
 .stApp [data-testid="stAlert"] { background:$card; border:1px solid $line; border-radius:12px; }
 .stApp [data-testid="stRadio"] label p { color:$ink; }
+.stApp [data-testid="stProgress"] > div > div > div > div { background:linear-gradient(90deg,$g1,$g2) !important; }
 
 /* боковая панель */
 section[data-testid="stSidebar"] { width:270px !important; min-width:270px !important; background:$side;
-                                   border-right:1px solid $line; }
+                                   border-right:1px solid $line; box-shadow:4px 0 24px rgba(112,0,255,.06); }
 [data-testid="stSidebar"] > div:first-child { padding-top:.6rem; }
 [data-testid="stSidebar"] .stButton > button {
   justify-content:flex-start; gap:12px; text-align:left; background:transparent; border:1px solid transparent;
   color:$mute; border-radius:12px; padding:.66rem .9rem; font-weight:600; }
-[data-testid="stSidebar"] .stButton > button:hover { background:$head; color:$ink; border-color:$line; }
+[data-testid="stSidebar"] .stButton > button:hover { background:$head; color:$accent; border-color:$line; }
 [data-testid="stSidebar"] .stButton > button[kind="primary"] {
-  background:linear-gradient(135deg,$g1,$g2); color:#fff; border:none; box-shadow:0 8px 24px $glow; }
+  background:linear-gradient(135deg,$g1,$g2); color:#fff; border:none; box-shadow:0 8px 22px $glow; }
 [data-testid="stSidebar"] .stButton > button[kind="primary"] p { color:#fff; }
 .side-h { font-size:.68rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:$mute; margin:16px 0 6px; }
-.sidecard { margin-top:14px; padding:12px 14px; border-radius:14px; border:1px solid rgba(52,194,122,.35);
-            background:linear-gradient(135deg, rgba(30,158,92,.22), rgba(30,158,92,.04)); font-size:.75rem; color:$mute; }
+.sidecard { margin-top:14px; padding:12px 14px; border-radius:14px; border:1px solid rgba(18,196,139,.40);
+            background:linear-gradient(135deg, rgba(18,196,139,.18), rgba(18,196,139,.05)); font-size:.75rem; color:$mute; }
 .sidecard b { display:flex; align-items:center; gap:7px; color:$ink; font-size:.84rem; margin-bottom:3px; }
-.sidecard i { width:7px; height:7px; border-radius:50%; background:#34C27A; box-shadow:0 0 8px #34C27A; display:inline-block;
+.sidecard i { width:7px; height:7px; border-radius:50%; background:#12C48B; box-shadow:0 0 8px #12C48B; display:inline-block;
               animation:livepulse 1.4s ease-in-out infinite; }
 @keyframes livepulse { 0% { opacity:1; } 50% { opacity:.35; } 100% { opacity:1; } }
 
-/* шапка страницы */
-.top { display:flex; flex-direction:column; gap:2px; margin-bottom:14px; }
-.top .crumb { font-size:.8rem; color:$mute; }
-.top h1 { font-size:1.75rem; font-weight:800; letter-spacing:-0.02em; margin:0; padding:0; color:$ink; }
-.top h1 span { background:linear-gradient(135deg,$g1,$g2); -webkit-background-clip:text; background-clip:text;
-               -webkit-text-fill-color:transparent; }
-.top .upd { font-size:.8rem; color:$mute; }
-.sec { font-weight:800; font-size:1.05rem; margin:20px 0 8px; color:$ink; }
+/* фиолетовая шапка страницы */
+.top { position:relative; overflow:hidden; display:flex; flex-direction:column; gap:3px; margin-bottom:18px;
+       padding:22px 26px; border-radius:22px; background:linear-gradient(120deg,$g1 0%,$g2 100%);
+       box-shadow:0 14px 34px $glow; }
+.top::before { content:""; position:absolute; right:-50px; top:-70px; width:240px; height:240px; border-radius:50%;
+               background:rgba(255,255,255,.13); }
+.top::after { content:""; position:absolute; right:120px; bottom:-90px; width:180px; height:180px; border-radius:50%;
+              background:rgba(255,255,255,.09); }
+.top > * { position:relative; z-index:1; }
+.top .crumb { font-size:.8rem; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:rgba(255,255,255,.78); }
+.top h1 { font-size:1.85rem; font-weight:800; letter-spacing:-0.02em; margin:0; padding:0; color:#fff; }
+.top h1 span { color:#fff; }
+.top .upd { font-size:.82rem; color:rgba(255,255,255,.85); }
+.sec { font-weight:800; font-size:1.05rem; margin:20px 0 8px; color:$ink; padding-left:10px;
+       border-left:4px solid $accent; }
 
 /* KPI */
-.kpi { background:$card; border:1px solid $line; border-radius:16px; padding:14px 16px; min-height:104px;
-       display:flex; gap:14px; align-items:center; }
-.kpi .ico { width:42px; height:42px; border-radius:13px; flex:none; display:flex; align-items:center; justify-content:center;
-            font-size:1.2rem; background:linear-gradient(135deg,$g1,$g2); box-shadow:0 8px 20px $glow; }
+.kpi { background:$card; border:1px solid $line; border-radius:18px; padding:14px 16px; min-height:104px;
+       display:flex; gap:14px; align-items:center; box-shadow:0 6px 20px rgba(112,0,255,.08); }
+.kpi .ico { width:44px; height:44px; border-radius:14px; flex:none; display:flex; align-items:center; justify-content:center;
+            font-size:1.2rem; background:linear-gradient(135deg,$g1,$g2); box-shadow:0 8px 18px $glow; }
 .kpi .v { font-size:1.65rem; font-weight:800; letter-spacing:-0.02em; line-height:1.1; color:$ink; }
 .kpi .l { font-size:.8rem; font-weight:600; margin-top:3px; color:$mute; }
 
 /* таблицы */
-.tbl-wrap { max-height:70vh; overflow:auto; border:1px solid $line; border-radius:16px; background:$card; }
+.tbl-wrap { max-height:70vh; overflow:auto; border:1px solid $line; border-radius:18px; background:$card;
+            box-shadow:0 6px 20px rgba(112,0,255,.07); }
 table.tbl { border-collapse:collapse; width:100%; font-size:.84rem; color:$ink; }
-.tbl th { position:sticky; top:0; z-index:2; background:$head; text-align:left; padding:10px 12px; font-weight:700;
-          white-space:nowrap; color:$ink; border-bottom:1px solid $line; }
+.tbl th { position:sticky; top:0; z-index:2; background:$head; text-align:left; padding:10px 12px; font-weight:800;
+          white-space:nowrap; color:$accent_ink; border-bottom:2px solid $accent_soft; }
 .tbl td { padding:8px 12px; border-top:1px solid $line; vertical-align:top; color:$ink; white-space:nowrap; }
 .tbl .num { text-align:right; font-variant-numeric:tabular-nums; }
 .tbl th.num { text-align:right; }
-.tbl tr:hover td { background:$head; }
-.tbl tr.total td { font-weight:800; background:$head; border-top:2px solid $line; }
+.tbl tr:hover td { background:#F8F4FF; }
+.tbl tr.total td { font-weight:800; background:$accent_soft; border-top:2px solid $accent; color:$accent_ink; }
 .tbl td.tc { font-weight:800; }
 .tbl td.first { font-weight:700; }
 .tbl.stick td:first-child, .tbl.stick th:first-child { position:sticky; left:0; background:$head; z-index:3; }
@@ -148,14 +157,16 @@ table.tbl { border-collapse:collapse; width:100%; font-size:.84rem; color:$ink; 
 
 /* вкладки */
 .stTabs [data-baseweb="tab-list"] { gap:8px; border-bottom:none; }
-.stTabs [data-baseweb="tab"] { background:$card; border:1px solid $line; border-radius:999px; padding:6px 18px;
+.stTabs [data-baseweb="tab"] { background:$card; border:1.5px solid $line; border-radius:999px; padding:6px 18px;
                                font-weight:700; height:auto; }
+.stTabs [data-baseweb="tab"]:hover { border-color:$accent; }
 .stTabs [data-baseweb="tab"] p { color:$mute; }
-.stTabs [aria-selected="true"] { background:linear-gradient(135deg,$g1,$g2); border-color:transparent; }
+.stTabs [aria-selected="true"] { background:linear-gradient(135deg,$g1,$g2); border-color:transparent;
+                                 box-shadow:0 6px 16px $glow; }
 .stTabs [aria-selected="true"] p { color:#fff !important; }
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display:none; }
 
-/* ── принудительно светлый текст на тёмном фоне (даже если у Streamlit включена светлая тема) ── */
+/* ── принудительно тёмный текст на светлом фоне (даже если у Streamlit включена тёмная тема) ── */
 .stApp, .stApp [data-testid="stAppViewContainer"], .stApp [data-testid="stMain"] { color:$ink; }
 .stApp :is(p, span, label, li, small, h1, h2, h3, h4, h5, h6, summary, legend) { color:$ink; }
 .stApp [data-testid="stCaptionContainer"] *, .stApp [data-testid="stCaptionContainer"] { color:$mute !important; }
@@ -165,13 +176,13 @@ table.tbl { border-collapse:collapse; width:100%; font-size:.84rem; color:$ink; 
 [data-testid="stSidebar"], [data-testid="stSidebarContent"] { background:$side !important; }
 [data-testid="stSidebar"] :is(p, span, label, div) { color:$ink; }
 [data-testid="stSidebar"] .stButton > button p { color:$mute; }
-[data-testid="stSidebar"] .stButton > button:hover p { color:$ink; }
+[data-testid="stSidebar"] .stButton > button:hover p { color:$accent; }
 [data-testid="stSidebar"] .stButton > button[kind="primary"] p { color:#fff !important; }
 [data-testid="stSidebar"] .side-h { color:$mute; }
 [data-testid="stSidebar"] .sidecard { color:$mute; }
 [data-testid="stSidebar"] .sidecard b { color:$ink; }
 header[data-testid="stHeader"] svg, [data-testid="stSidebarCollapseButton"] *, [data-testid="stExpandSidebarButton"] * {
-  color:$ink !important; fill:$ink !important; }
+  color:$accent !important; fill:$accent !important; }
 .stApp [data-baseweb="input"] input, .stApp [data-baseweb="base-input"] input, .stApp input::placeholder {
   color:$ink !important; -webkit-text-fill-color:$ink !important; opacity:1; }
 .stApp input::placeholder { color:$mute !important; -webkit-text-fill-color:$mute !important; }
@@ -179,19 +190,24 @@ header[data-testid="stHeader"] svg, [data-testid="stSidebarCollapseButton"] *, [
 [data-baseweb="popover"], [data-baseweb="popover"] > div, [data-baseweb="calendar"], [data-baseweb="calendar"] * ,
 [data-baseweb="menu"], [data-baseweb="menu"] * , [data-baseweb="select"] [role="listbox"], [data-baseweb="select"] [role="listbox"] * {
   background-color:$card !important; color:$ink !important; }
+[data-baseweb="popover"] { border:1px solid $line; border-radius:12px; box-shadow:0 12px 32px rgba(112,0,255,.18); }
 [data-baseweb="calendar"] [aria-selected="true"], [data-baseweb="calendar"] [aria-selected="true"] * {
   background-color:$g1 !important; color:#fff !important; }
-[data-baseweb="tooltip"], [data-baseweb="tooltip"] * { background:$card !important; color:$ink !important; }
+[data-baseweb="tooltip"], [data-baseweb="tooltip"] * { background:$ink !important; color:#fff !important; }
 .stApp .stDownloadButton > button, .stApp .stDownloadButton > button * { color:#fff !important; }
-.tbl th, .tbl td { color:$ink; }
+.tbl th { color:$accent_ink; }
+.tbl td { color:$ink; }
+.tbl tr.total td { color:$accent_ink; }
 .tbl a { color:$accent !important; }
-.top h1, .top h1 span { -webkit-text-fill-color:transparent; }
-.top .crumb, .top .upd, .kpi .l, .tbl-note, .side-h { color:$mute !important; }
+.top .crumb { color:rgba(255,255,255,.78) !important; }
+.top .upd { color:rgba(255,255,255,.88) !important; }
+.top h1, .top h1 span { color:#fff !important; -webkit-text-fill-color:#fff !important; }
+.kpi .l, .tbl-note, .side-h { color:$mute !important; }
 .kpi .v, .sec { color:$ink !important; }
-.warnbar { background:rgba(242,162,61,.13); border:1px solid rgba(242,162,61,.55); color:#F5C77E !important;
+.warnbar { background:#FFF3DF; border:1px solid #FFB84D; color:#8A5200 !important;
            border-radius:14px; padding:10px 14px; margin:0 0 14px; font-size:.85rem; font-weight:600; }
-.sidecard.warn { border-color:rgba(242,162,61,.5); background:linear-gradient(135deg, rgba(242,162,61,.2), rgba(242,162,61,.04)); }
-.sidecard.warn i { background:#F2A23D; box-shadow:0 0 8px #F2A23D; }
+.sidecard.warn { border-color:rgba(255,159,28,.55); background:linear-gradient(135deg, rgba(255,159,28,.20), rgba(255,159,28,.05)); }
+.sidecard.warn i { background:#FF9F1C; box-shadow:0 0 8px #FF9F1C; }
 </style>
 """).safe_substitute(P)
 
@@ -279,11 +295,11 @@ def html_table(df, total_row=False, total_col=False, zero_dash=False, stick=Fals
 
 
 def style_fig(fig, height=360):
-    fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+    fig.update_layout(template="plotly_white", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                       font=dict(family="Inter", color=P["ink"], size=12), legend=dict(font=dict(color=P["ink"])), height=height, colorway=COLORWAY,
                       margin=dict(l=0, r=0, t=10, b=0))
-    fig.update_xaxes(gridcolor=P["line"], zerolinecolor=P["line"])
-    fig.update_yaxes(gridcolor=P["line"], zerolinecolor=P["line"])
+    fig.update_xaxes(gridcolor=P["line"], zerolinecolor=P["line"], linecolor=P["line"])
+    fig.update_yaxes(gridcolor=P["line"], zerolinecolor=P["line"], linecolor=P["line"])
     return fig
 
 
