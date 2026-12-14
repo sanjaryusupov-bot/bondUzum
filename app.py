@@ -8,7 +8,11 @@ requirements.txt: streamlit>=1.50, pandas, openpyxl, xlsxwriter, pdfplumber, req
 import html
 import io
 import numbers
+import os
+import pickle
 import re
+import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -24,7 +28,11 @@ import streamlit as st
 # ═════════════════════════ НАСТРОЙКИ ═════════════════════════
 SHEET_URL = "https://docs.google.com/spreadsheets/d/1GfRdpsd-9bUkSGcHE_pEQZ_Z0fHmUEBsH9Wuzhz7a8U/edit?gid=0#gid=0"
 HIDE_SELLERS = ["UZUM TEST SELLER"]          # тестовые данные — нигде не показываем
-CACHE_SECONDS = 300
+CACHE_SECONDS = 300                           # как часто перечитывать таблицу
+MIN_ROWS_RATIO = 0.8                          # если в таблице меньше 80% строк от последних полных данных — она «пересобирается»
+ACCEPT_AFTER_MIN = 30                         # но если так держится дольше 30 минут — принимаем новые данные
+SNAP_FILE = os.path.join(tempfile.gettempdir(), "bond_uzum_last_good.pkl")
+_LOCK = threading.Lock()
 TZ = ZoneInfo("Asia/Tashkent")
 PDF_WORKERS = 8
 MAX_HTML_ROWS = 400                           # строк в таблице на экране (в Excel — все)
@@ -146,6 +154,44 @@ table.tbl { border-collapse:collapse; width:100%; font-size:.84rem; color:$ink; 
 .stTabs [aria-selected="true"] { background:linear-gradient(135deg,$g1,$g2); border-color:transparent; }
 .stTabs [aria-selected="true"] p { color:#fff !important; }
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display:none; }
+
+/* ── принудительно светлый текст на тёмном фоне (даже если у Streamlit включена светлая тема) ── */
+.stApp, .stApp [data-testid="stAppViewContainer"], .stApp [data-testid="stMain"] { color:$ink; }
+.stApp :is(p, span, label, li, small, h1, h2, h3, h4, h5, h6, summary, legend) { color:$ink; }
+.stApp [data-testid="stCaptionContainer"] *, .stApp [data-testid="stCaptionContainer"] { color:$mute !important; }
+.stApp [data-testid="stWidgetLabel"] *, .stApp [data-testid="stRadio"] label *, .stApp [data-testid="stCheckbox"] label *,
+.stApp [data-testid="stAlert"] *, .stApp [data-testid="stProgress"] *, .stApp [data-testid="stSpinner"] *,
+.stApp [data-testid="stNotification"] *, .stApp [data-testid="stExpander"] * { color:$ink !important; }
+[data-testid="stSidebar"], [data-testid="stSidebarContent"] { background:$side !important; }
+[data-testid="stSidebar"] :is(p, span, label, div) { color:$ink; }
+[data-testid="stSidebar"] .stButton > button p { color:$mute; }
+[data-testid="stSidebar"] .stButton > button:hover p { color:$ink; }
+[data-testid="stSidebar"] .stButton > button[kind="primary"] p { color:#fff !important; }
+[data-testid="stSidebar"] .side-h { color:$mute; }
+[data-testid="stSidebar"] .sidecard { color:$mute; }
+[data-testid="stSidebar"] .sidecard b { color:$ink; }
+header[data-testid="stHeader"] svg, [data-testid="stSidebarCollapseButton"] *, [data-testid="stExpandSidebarButton"] * {
+  color:$ink !important; fill:$ink !important; }
+.stApp [data-baseweb="input"] input, .stApp [data-baseweb="base-input"] input, .stApp input::placeholder {
+  color:$ink !important; -webkit-text-fill-color:$ink !important; opacity:1; }
+.stApp input::placeholder { color:$mute !important; -webkit-text-fill-color:$mute !important; }
+/* всплывающие окна (календарь, списки) рисуются вне .stApp */
+[data-baseweb="popover"], [data-baseweb="popover"] > div, [data-baseweb="calendar"], [data-baseweb="calendar"] * ,
+[data-baseweb="menu"], [data-baseweb="menu"] * , [data-baseweb="select"] [role="listbox"], [data-baseweb="select"] [role="listbox"] * {
+  background-color:$card !important; color:$ink !important; }
+[data-baseweb="calendar"] [aria-selected="true"], [data-baseweb="calendar"] [aria-selected="true"] * {
+  background-color:$g1 !important; color:#fff !important; }
+[data-baseweb="tooltip"], [data-baseweb="tooltip"] * { background:$card !important; color:$ink !important; }
+.stApp .stDownloadButton > button, .stApp .stDownloadButton > button * { color:#fff !important; }
+.tbl th, .tbl td { color:$ink; }
+.tbl a { color:$accent !important; }
+.top h1, .top h1 span { -webkit-text-fill-color:transparent; }
+.top .crumb, .top .upd, .kpi .l, .tbl-note, .side-h { color:$mute !important; }
+.kpi .v, .sec { color:$ink !important; }
+.warnbar { background:rgba(242,162,61,.13); border:1px solid rgba(242,162,61,.55); color:#F5C77E !important;
+           border-radius:14px; padding:10px 14px; margin:0 0 14px; font-size:.85rem; font-weight:600; }
+.sidecard.warn { border-color:rgba(242,162,61,.5); background:linear-gradient(135deg, rgba(242,162,61,.2), rgba(242,162,61,.04)); }
+.sidecard.warn i { background:#F2A23D; box-shadow:0 0 8px #F2A23D; }
 </style>
 """).safe_substitute(P)
 
@@ -234,7 +280,7 @@ def html_table(df, total_row=False, total_col=False, zero_dash=False, stick=Fals
 
 def style_fig(fig, height=360):
     fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                      font=dict(family="Inter", color=P["ink"]), height=height, colorway=COLORWAY,
+                      font=dict(family="Inter", color=P["ink"], size=12), legend=dict(font=dict(color=P["ink"])), height=height, colorway=COLORWAY,
                       margin=dict(l=0, r=0, t=10, b=0))
     fig.update_xaxes(gridcolor=P["line"], zerolinecolor=P["line"])
     fig.update_yaxes(gridcolor=P["line"], zerolinecolor=P["line"])
@@ -250,13 +296,70 @@ def sheet_export_url(url):
     return f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=xlsx&gid={g.group(1) if g else 0}"
 
 
-@st.cache_data(ttl=CACHE_SECONDS, show_spinner="Загружаю таблицу из Google…")
-def load_google(url):
+def fetch_sheet(url):
     r = requests.get(sheet_export_url(url), timeout=90)
     r.raise_for_status()
     if not r.content.startswith(b"PK"):
         raise ValueError("Google вернул не Excel. Откройте доступ «Все, у кого есть ссылка — читатель».")
-    return pd.read_excel(io.BytesIO(r.content)), datetime.now(TZ).strftime("%d.%m.%Y %H:%M")
+    df = pd.read_excel(io.BytesIO(r.content))
+    df.columns = [str(c).strip() for c in df.columns]
+    miss = [c for c in REQUIRED if c not in df.columns]
+    if miss:
+        raise ValueError(f"в таблице нет колонок: {', '.join(miss)}")
+    return df
+
+
+def valid_rows(df):
+    return int(df[C_ORDER].notna().sum()) if df is not None and C_ORDER in df.columns else 0
+
+
+@st.cache_resource
+def data_state():
+    """Общее для всех сессий хранилище: последние ПОЛНЫЕ данные (+ копия на диске на случай перезапуска)."""
+    s = {"df": None, "loaded_at": None, "checked": 0.0, "pending_since": None, "note": ""}
+    try:
+        with open(SNAP_FILE, "rb") as f:
+            snap = pickle.load(f)
+        s["df"], s["loaded_at"] = snap["df"], snap["loaded_at"]
+    except Exception:  # noqa
+        pass
+    return s
+
+
+def get_data(force=False):
+    """Возвращает (df, время данных, предупреждение).
+    Если таблица пустая / не загрузилась / заполнена не полностью (идёт её перезапись) — берём последние полные данные."""
+    s = data_state()
+    with _LOCK:
+        if (not force and s["df"] is not None and time.time() - s["checked"] < CACHE_SECONDS):
+            return s["df"], s["loaded_at"], s["note"]
+        old, old_n = s["df"], valid_rows(s["df"])
+        try:
+            new = fetch_sheet(SHEET_URL)
+            n, err = valid_rows(new), None
+        except Exception as e:  # noqa
+            new, n, err = None, 0, str(e)
+        ok = new is not None and n > 0 and (old is None or n >= old_n * MIN_ROWS_RATIO)
+        if not ok and new is not None and n > 0 and old is not None:
+            # данных заметно меньше, чем было: ждём; если так держится долго — считаем это новой реальностью
+            s["pending_since"] = s["pending_since"] or time.time()
+            ok = time.time() - s["pending_since"] > ACCEPT_AFTER_MIN * 60
+        if ok:
+            s.update(df=new, loaded_at=datetime.now(TZ).strftime("%d.%m.%Y %H:%M"), pending_since=None, note="")
+            try:
+                with open(SNAP_FILE, "wb") as f:
+                    pickle.dump({"df": new, "loaded_at": s["loaded_at"]}, f)
+            except Exception:  # noqa
+                pass
+        else:
+            if old is None:
+                raise RuntimeError(err or "таблица пока пустая, а сохранённых данных ещё нет")
+            why = ("не удалось её загрузить" if err else "она пустая" if n == 0
+                   else f"в ней пока {fmt(n)} строк из {fmt(old_n)}")
+            s["note"] = (f"Google Таблица сейчас обновляется ({why}). "
+                         f"Показаны последние полные данные от {s['loaded_at']}.")
+        s["checked"] = time.time()
+        return s["df"], s["loaded_at"], s["note"]
 
 
 def prepare(df):
@@ -591,7 +694,7 @@ def main():
     st.session_state.setdefault("page", PAGES[0])
 
     try:
-        raw, loaded_at = load_google(SHEET_URL)
+        raw, loaded_at, note = get_data()
     except Exception as e:  # noqa
         st.error(f"Не удалось загрузить Google Таблицу: {e}")
         st.stop()
@@ -604,10 +707,11 @@ def main():
                          type="primary" if st.session_state.page == p_ else "secondary"):
                 st.session_state.page = p_
                 st.rerun()
-        st.markdown(f'<div class="sidecard"><b><i></i>Данные актуальные</b>обновлено {loaded_at}</div>',
+        st.markdown(f'<div class="sidecard{" warn" if note else ""}"><b><i></i>'
+                    f'{"Таблица обновляется" if note else "Данные актуальные"}</b>данные от {loaded_at}</div>',
                     unsafe_allow_html=True)
         if st.button("🔄  Обновить данные", key="refresh", width="stretch"):
-            load_google.clear()
+            get_data(force=True)
             st.rerun()
 
         st.markdown('<div class="side-h">Фильтры</div>', unsafe_allow_html=True)
@@ -626,8 +730,10 @@ def main():
 
     page = st.session_state.page
     st.markdown(f'<div class="top"><div class="crumb">Бонд · Uzum</div><h1><span>{page}</span></h1>'
-                f'<div class="upd">Обновлено {loaded_at} · заказов в выборке: {fmt(len(f))}</div></div>',
+                f'<div class="upd">Данные от {loaded_at} · заказов в выборке: {fmt(len(f))}</div></div>',
                 unsafe_allow_html=True)
+    if note:
+        st.markdown(f'<div class="warnbar">⚠️ {html.escape(note)}</div>', unsafe_allow_html=True)
     if f.empty:
         st.warning("По выбранным фильтрам данных нет.")
         st.stop()
