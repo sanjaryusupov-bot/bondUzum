@@ -485,7 +485,7 @@ def seller_summary(df):
     }).reset_index()
     tot = g["Сумма, сум"].sum() or 1
     g["Доля суммы, %"] = (g["Сумма, сум"] / tot * 100).round(1)
-    g["Средний чек, сум"] = (g["Сумма, сум"] / g["Заказов"].replace(0, pd.NA)).astype(float).round(0)
+    g["Средний чек, сум"] = (g["Сумма, сум"].astype(float) / g["Заказов"].astype(float).where(g["Заказов"] != 0)).round(0)
     return g.sort_values("Сумма, сум", ascending=False).reset_index(drop=True)
 
 
@@ -725,7 +725,8 @@ def daily_series(f):
     idx = pd.date_range(d["_d"].min(), d["_d"].max())
     s = {"orders": g[C_ORDER].nunique(), "qty": g[C_QTY].sum(), "sum": g[C_SUM].sum(), "sellers": g[C_SELLER].nunique()}
     s = {k: v.reindex(idx, fill_value=0) for k, v in s.items()}
-    s["avg"] = (s["sum"] / s["orders"].replace(0, pd.NA)).astype(float).fillna(0)
+    o = s["orders"].astype(float)
+    s["avg"] = (s["sum"].astype(float) / o.where(o != 0)).fillna(0.0)
     return s
 
 
