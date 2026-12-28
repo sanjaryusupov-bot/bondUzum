@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pdfplumber
 import plotly.express as px
+import plotly.graph_objects as go
 import requests
 import streamlit as st
 
@@ -208,6 +209,24 @@ header[data-testid="stHeader"] svg, [data-testid="stSidebarCollapseButton"] *, [
            border-radius:14px; padding:10px 14px; margin:0 0 14px; font-size:.85rem; font-weight:600; }
 .sidecard.warn { border-color:rgba(255,159,28,.55); background:linear-gradient(135deg, rgba(255,159,28,.20), rgba(255,159,28,.05)); }
 .sidecard.warn i { background:#FF9F1C; box-shadow:0 0 8px #FF9F1C; }
+
+/* ── «живой» слой: анимации, карточки графиков, спарклайны ── */
+.top { background-size:220% 220%; animation:hdrshift 16s ease infinite; }
+@keyframes hdrshift { 0% { background-position:0% 50%; } 50% { background-position:100% 50%; } 100% { background-position:0% 50%; } }
+.kpi { position:relative; flex-wrap:wrap; align-content:space-between; gap:6px 14px;
+       transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease; }
+.kpi:hover { transform:translateY(-3px); border-color:$accent; box-shadow:0 16px 34px rgba(112,0,255,.20); }
+.kpi .spark { flex:1 1 100%; height:30px; display:block; margin-top:2px; }
+[data-testid="stPlotlyChart"] { background:$card; border:1px solid $line; border-radius:20px; padding:10px 12px 4px;
+                                box-shadow:0 6px 22px rgba(112,0,255,.08); transition:box-shadow .2s ease; }
+[data-testid="stPlotlyChart"]:hover { box-shadow:0 14px 34px rgba(112,0,255,.16); }
+.ct { font-weight:800; font-size:.98rem; color:$ink !important; margin:4px 0 6px; }
+.ct small { color:$mute !important; font-weight:600; margin-left:6px; }
+.stApp [data-testid="stRadio"] [role="radiogroup"] label { background:$card; border:1.5px solid $line; border-radius:999px;
+                                                            padding:4px 14px; transition:all .15s ease; }
+.stApp [data-testid="stRadio"] [role="radiogroup"] label:hover { border-color:$accent; }
+.stApp [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) { background:$accent_soft; border-color:$accent; }
+.stApp [data-testid="stRadio"] [role="radiogroup"] label > div:first-child { display:none; }
 </style>
 """).safe_substitute(P)
 
@@ -219,8 +238,25 @@ def fmt(x):
     return f"{x:,.0f}".replace(",", "\u00a0")
 
 
-def kpi(icon, label, value):
-    return f'<div class="kpi"><div class="ico">{icon}</div><div><div class="v">{value}</div><div class="l">{label}</div></div></div>'
+def spark_svg(vals, uid="s"):
+    vals = [float(v) for v in list(vals)[-30:]]
+    if len(vals) < 2:
+        return ""
+    lo, hi = min(vals), max(vals)
+    rng = (hi - lo) or 1.0
+    pts = [(i * 100 / (len(vals) - 1), 27 - (v - lo) / rng * 22) for i, v in enumerate(vals)]
+    line = " ".join(f"{x:.2f},{y:.2f}" for x, y in pts)
+    return (f'<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none">'
+            f'<defs><linearGradient id="sg{uid}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#7000FF" stop-opacity=".30"/>'
+            f'<stop offset="1" stop-color="#7000FF" stop-opacity="0"/></linearGradient></defs>'
+            f'<polygon points="0,30 {line} 100,30" fill="url(#sg{uid})"/>'
+            f'<polyline points="{line}" fill="none" stroke="#7000FF" stroke-width="2" vector-effect="non-scaling-stroke" '
+            f'stroke-linejoin="round" stroke-linecap="round"/></svg>')
+
+
+def kpi(icon, label, value, spark=""):
+    return (f'<div class="kpi"><div class="ico">{icon}</div><div style="flex:1;min-width:0"><div class="v">{value}</div>'
+            f'<div class="l">{label}</div></div>{spark}</div>')
 
 
 def to_excel(sheets: dict) -> bytes:
@@ -298,6 +334,7 @@ def style_fig(fig, height=360):
     fig.update_layout(template="plotly_white", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                       font=dict(family="Inter", color=P["ink"], size=12), legend=dict(font=dict(color=P["ink"])), height=height, colorway=COLORWAY,
                       margin=dict(l=0, r=0, t=10, b=0))
+    fig.update_layout(hoverlabel=dict(bgcolor="#FFFFFF", bordercolor=P["line"], font=dict(family="Inter", color=P["ink"])))
     fig.update_xaxes(gridcolor=P["line"], zerolinecolor=P["line"], linecolor=P["line"])
     fig.update_yaxes(gridcolor=P["line"], zerolinecolor=P["line"], linecolor=P["line"])
     return fig
@@ -480,43 +517,107 @@ def _g(pattern, text, grp=1, flags=re.M):
 
 def pdf_text(data):
     with pdfplumber.open(io.BytesIO(data)) as pdf:
-        return "\n".join((p.extract_text() or "") for p in pdf.pages)
+        return "\n".join((p.extract_text() or "") for p in pdf.pages).replace("\xa0", " ")
+
+
+PAY_RE = re.compile(rf"^(\d{{2,3}}) ({INT},\d{{2}}) (\d+(?:,\d+)?) ?% ({INT},\d{{2}})(?:\s+\S+)?\s*$", re.M)
+UZS_RATE_RE = re.compile(r"(\d[\d ]*,\d+)\s*UZS")
+NAME_END = r"(?=\s+\d[\d ]*,\d{2}\b|\s+1\s*(?:UZS|USD)\b|\s*$)"      # где кончается имя в строке с соседними полями
+
+
+def _lines(t):
+    return [l.strip() for l in t.split("\n")]
+
+
+def _course(t, uzs, usd):
+    """Курс USD. Формат 1: «1 USD … 12 186,46 UZS». Формат 2: курс в графе 6 рядом с «1,00 UZS»."""
+    cands = [num(x) for x in UZS_RATE_RE.findall(t)]
+    cands = [c for c in cands if c and c > 1.5]                       # «1,00 UZS» — это курс сума к суму
+    if uzs and usd:
+        ratio = uzs / usd
+        for c in cands:
+            if abs(c / ratio - 1) < 0.02:
+                return c
+        return round(ratio, 2)
+    return cands[0] if cands else None
 
 
 def parse_tpo(t):
-    """Общий таможенный приходный ордер (БКО / ТПО)."""
+    """Общий таможенный приходный ордер (БКО / ТПО) — понимает старый и новый формат бланка."""
     r = {}
+    ls = _lines(t)
     r["БКО №"] = _g(BKO_RE, t)
     r["Дата БКО"] = _g(r"/(\d{2}\.\d{2}\.\d{4})/", r["БКО №"] or "")
-    r["Плательщик"] = _g(r"^Тўловчи (?!СТИР)(.+?)(?: 1 USD.*)?$", t)
+    r["Плательщик"] = _g(rf"^Тўловчи (?!СТИР)(.+?){NAME_END}", t)
     r["СТИР плательщика"] = _g(r"Тўловчи СТИР/ЖШШИР\s+(\d+)", t)
     r["Счёт плательщика"] = _g(r"(?<!\d)(\d{20})(?!\d)", t)
     r["МФО"] = _g(r"^МФО (\d+)", t)
-    r["Банк"] = _g(r"^Банк номи (.+?)(?: \d+(?:,\d+)? \S+ \d+,\d+)?$", t)
-    r["Курс, UZS за 1 USD"] = num(_g(r"(\d[\d ]*,\d+) UZS", t))
-    usd = re.findall(rf"({INT},\d{{2}}) USD", t)
-    r["Стоимость, USD (знач. 1)"] = num(usd[0]) if len(usd) > 0 else None
-    r["Стоимость, USD (знач. 2)"] = num(usd[1]) if len(usd) > 1 else None
+    r["Банк"] = _g(rf"^Банк номи (.+?){NAME_END}", t)
+
+    m = re.search(rf"({INT},\d{{2}})\s+({INT},\d{{2}})\s*USD", t)       # графа 5: сумма в сумах + в USD
+    uzs, usd_total = (num(m.group(1)), num(m.group(2))) if m else (None, None)
+    r["Курс, UZS за 1 USD"] = _course(t, uzs, usd_total)
+    r["Таможенная стоимость, сум"] = uzs
+    pair = re.search(rf"({INT},\d{{2}}) USD\s+({INT},\d{{2}}) USD", t)  # графа 13: две суммы подряд
+    if pair:
+        r["Стоимость, USD (знач. 1)"], r["Стоимость, USD (знач. 2)"] = num(pair.group(1)), num(pair.group(2))
+    else:
+        usd = re.findall(rf"({INT},\d{{2}}) USD", t)
+        r["Стоимость, USD (знач. 1)"] = num(usd[0]) if len(usd) > 0 else None
+        r["Стоимость, USD (знач. 2)"] = num(usd[1]) if len(usd) > 1 else None
+
     r["Код ТН ВЭД"] = _g(r"(?<!\d)(\d{10})(?!\d)", t)
     r["Брутто, кг"] = num(_g(r"(?<!\d)\d{10}(?!\d) (\d+,\d+)", t))
     q = re.search(r"(\d+(?:,\d+)?) ([^\W\d_]+\.?) (\d+,\d+)\s*$", t, re.M)
     r["Количество"] = num(q.group(1)) if q else None
     r["Ед. изм."] = q.group(2) if q else None
     r["Нетто, кг"] = num(q.group(3)) if q else None
-    r["Товар"] = _g(r"\n([^\n]+?) 14\. ", t)
+
+    # товар: либо в одной строке с «14.», либо отдельной строкой между «11.» и «Товар хусусияти»
+    prod = _g(r"\n([^\n]+?) 14\. ", t)
+    if not prod or "USD" in prod:
+        prod = None
+        i0 = next((i for i, l in enumerate(ls) if re.search(r"(?:^|\s)11\.\s", l)), None)
+        i1 = next((i for i, l in enumerate(ls) if l.startswith("Товар хусусияти")), None)
+        if i0 is not None and i1 is not None and i1 > i0:
+            for l in ls[i0 + 1:i1]:
+                if (not l or "USD" in l or re.search(r"(?:^|\s)\d{1,2}\.\s", l) or re.fullmatch(r"[\d\s,.]+", l)):
+                    continue
+                prod = l
+                break
+    r["Товар"] = prod
+
+    # страна отправления: строка «Название 203» после «14.»
     c = re.search(r"14\. [^\n]*\n(.+?) (\d{3})\s*$", t, re.M)
-    r["Страна отправления"] = c.group(1).strip() if c else None
-    r["Код страны отправления"] = c.group(2) if c else None
+    if c:
+        r["Страна отправления"], r["Код страны отправления"] = c.group(1).strip(), c.group(2)
+    else:
+        j = next((i for i, l in enumerate(ls) if re.search(r"(?:^|\s)14\.\s", l)), None)
+        found = None
+        if j is not None:
+            for l in ls[j + 1:j + 5]:
+                if re.search(r"(?:^|\s)15\.\s", l) or l.startswith("Товар хусусияти"):
+                    break
+                mm = re.fullmatch(r"(.+?) (\d{3})", l)
+                if mm and not re.search(r"USD|UZS", l):
+                    found = mm                                        # берём последнюю подходящую (страна идёт после товара)
+        r["Страна отправления"] = found.group(1).strip() if found else None
+        r["Код страны отправления"] = found.group(2) if found else None
+
     s = re.search(r"Товар хусусияти (.+?\)) (.+?) (\d{3})\s*$", t, re.M)
     r["Состояние товара"] = s.group(1).strip() if s else None
     r["Страна происхождения"] = s.group(2).strip() if s else None
     r["Код страны происхождения"] = s.group(3) if s else None
-    for m in re.finditer(rf"^(\d{{2}}) ({INT},\d{{2}}) (\d+(?:,\d+)?) ?% ({INT},\d{{2}})$", t, re.M):
+
+    pays = []
+    for m in PAY_RE.finditer(t):                                      # «10 440 000,00 25 % 110 000,00 [БН]»
         code = m.group(1)
         r[f"Платёж {code}: база, сум"] = num(m.group(2))
         r[f"Платёж {code}: ставка, %"] = num(m.group(3))
         r[f"Платёж {code}: сумма, сум"] = num(m.group(4))
-    r["Итого платежей, сум"] = num(_g(rf"тафсилоти:\s*({INT},\d{{2}})", t))
+        pays.append(num(m.group(4)))
+    total = num(_g(rf"тафсилоти:?\s*({INT},\d{{2}})", t))
+    r["Итого платежей, сум"] = total if total is not None else (round(sum(pays), 2) if pays else None)
     r["Оформлено автоматически"] = "Да" if "Автоматик" in t else "Нет"
     if not r["БКО №"]:
         r["Ошибка"] = "Не удалось распознать ТПО"
@@ -562,14 +663,32 @@ def fetch_and_parse(kind, url):
     return {"Ошибка": str(last)[:200]}
 
 
+PARSER_VER = 3                                    # при смене парсера старый кэш сбрасывается сам
+
+
 @st.cache_resource
-def pdf_store():
+def _pdf_store(ver):
     """Общий кэш разобранных PDF — не качаем повторно."""
     return {}
 
 
+def pdf_store():
+    return _pdf_store(PARSER_VER)
+
+
 def has_link(s):
     return s.astype(str).str.startswith("http")
+
+
+def order_cols(cols):
+    cols = list(cols)
+    pay = [c for c in cols if re.match(r"Платёж \d+:", c)]
+    rest = [c for c in cols if c not in pay]
+    sub = {"база": 0, "ставка": 1, "сумма": 2}
+    pay.sort(key=lambda c: (int(re.search(r"\d+", c).group()), sub.get(re.search(r": (\w+)", c).group(1), 9)))
+    anchor = next((a for a in ("Итого платежей, сум", "Оформлено автоматически") if a in rest), None)
+    i = rest.index(anchor) if anchor else len(rest)
+    return rest[:i] + pay + rest[i:]
 
 
 def build_pdf_df(df, kind, col, store):
@@ -582,13 +701,112 @@ def build_pdf_df(df, kind, col, store):
         if data is not None:
             rows.append({C_ORDER: o, C_TRACK: tr, C_SELLER: sel, **data, "Ссылка": u})
     out = pd.DataFrame(rows, columns=None if rows else [C_ORDER, C_TRACK, C_SELLER, "Ссылка"])
+    out = out[order_cols(out.columns)]
     if "Ошибка" in out.columns:                       # «Ошибка» — в конец
         out = out[[c for c in out.columns if c != "Ошибка"] + ["Ошибка"]]
     return out
 
 
 # ═════════════════════════ СТРАНИЦЫ ═════════════════════════
+WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+PURPLE_SCALE = [[0, "#F3EEFF"], [0.35, "#C9A8FF"], [1, "#7000FF"]]
+
+
+def chart_title(text, sub=""):
+    st.markdown(f'<div class="ct">{text}<small>{sub}</small></div>', unsafe_allow_html=True)
+
+
+def daily_series(f):
+    d = f.dropna(subset=[C_CREATED]).copy()
+    if d.empty:
+        return None
+    d["_d"] = d[C_CREATED].dt.normalize()
+    g = d.groupby("_d")
+    idx = pd.date_range(d["_d"].min(), d["_d"].max())
+    s = {"orders": g[C_ORDER].nunique(), "qty": g[C_QTY].sum(), "sum": g[C_SUM].sum(), "sellers": g[C_SELLER].nunique()}
+    s = {k: v.reindex(idx, fill_value=0) for k, v in s.items()}
+    s["avg"] = (s["sum"] / s["orders"].replace(0, pd.NA)).astype(float).fillna(0)
+    return s
+
+
+def overview_charts(df):
+    d = df.dropna(subset=[C_CREATED]).copy()
+    if d.empty:
+        return
+    st.markdown('<div class="sec">Обзор</div>', unsafe_allow_html=True)
+    ss = seller_summary(df)
+    c1, c2 = st.columns([5, 3])
+    with c1:
+        m = st.radio("Показатель", list(METRICS), horizontal=True, key="ov_metric", label_visibility="collapsed")
+        col, how = METRICS[m]
+        d["_d"] = d[C_CREATED].dt.normalize()
+        s = d.groupby("_d")[col].agg(how)
+        s = s.reindex(pd.date_range(s.index.min(), s.index.max()), fill_value=0)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=s.index, y=s.values, name=m, mode="lines+markers", fill="tozeroy",
+                                 line=dict(color=P["g1"], width=3, shape="spline", smoothing=0.7),
+                                 marker=dict(size=6, color="#FFFFFF", line=dict(color=P["g1"], width=2)),
+                                 fillcolor="rgba(112,0,255,.13)", hovertemplate="%{x|%d.%m.%Y}<br><b>%{y:,.0f}</b><extra></extra>"))
+        if len(s) >= 7:
+            fig.add_trace(go.Scatter(x=s.index, y=s.rolling(7, min_periods=1).mean().values, name="Среднее за 7 дн.",
+                                     mode="lines", line=dict(color="#FF3D9A", width=2.2, dash="dot", shape="spline"),
+                                     hovertemplate="%{y:,.0f}<extra>среднее 7 дн.</extra>"))
+        fig.update_layout(showlegend=len(s) >= 7, legend=dict(orientation="h", y=1.12, x=0), xaxis_title=None, yaxis_title=None,
+                          hovermode="x unified")
+        chart_title("Динамика по дням", m)
+        st.plotly_chart(style_fig(fig, 340), width="stretch")
+    with c2:
+        top = ss.head(7)
+        labels, vals = list(top[C_SELLER]), list(top["Сумма, сум"])
+        if len(ss) > 7:
+            labels.append("Остальные")
+            vals.append(ss["Сумма, сум"].iloc[7:].sum())
+        fig = go.Figure(go.Pie(labels=labels, values=vals, hole=0.68, sort=False, direction="clockwise",
+                               marker=dict(colors=COLORWAY, line=dict(color="#FFFFFF", width=3)),
+                               textinfo="percent", textfont=dict(color="#FFFFFF", size=12),
+                               hovertemplate="%{label}<br><b>%{value:,.0f}</b> сум · %{percent}<extra></extra>"))
+        fig.add_annotation(text=f"<b>{fmt(sum(vals))}</b><br><span style='font-size:11px;color:{P['mute']}'>сум всего</span>",
+                           showarrow=False, font=dict(size=17, color=P["ink"]))
+        fig.update_layout(legend=dict(orientation="h", y=-0.08, font=dict(size=11)))
+        chart_title("Доля продавцов", "по сумме")
+        st.plotly_chart(style_fig(fig, 380), width="stretch")
+
+    c3, c4 = st.columns(2)
+    with c3:
+        stg = df.groupby(C_STAGE)[C_ORDER].nunique()
+        stg = stg.reindex(sorted(stg.index, key=stage_key))
+        n = max(len(stg), 1)
+        cols = [COLORWAY[0] if n == 1 else
+                f"rgb({int(112 + (255 - 112) * i / (n - 1))},{int(0 + 61 * i / (n - 1))},{int(255 - 101 * i / (n - 1))})"
+                for i in range(n)]
+        fig = go.Figure(go.Funnel(y=[str(x) for x in stg.index], x=stg.values, marker=dict(color=cols),
+                                  textinfo="value+percent initial", textfont=dict(color="#FFFFFF"),
+                                  connector=dict(line=dict(color=P["line"]))))
+        fig.update_layout(yaxis_title=None)
+        chart_title("Воронка по этапам", "заказов")
+        st.plotly_chart(style_fig(fig, 340), width="stretch")
+    with c4:
+        d["_wd"] = d[C_CREATED].dt.dayofweek
+        hrs = d[C_CREATED].dt.hour
+        if hrs.nunique() > 1:
+            z = (d.assign(_h=hrs).pivot_table(index="_wd", columns="_h", values=C_ORDER, aggfunc="nunique", fill_value=0)
+                 .reindex(index=range(7), columns=range(24), fill_value=0))
+            xl, sub = [f"{h:02d}" for h in range(24)], "день недели × час"
+        else:
+            wk = period_start(d[C_CREATED], "Неделя")
+            z = d.assign(_w=wk).pivot_table(index="_wd", columns="_w", values=C_ORDER, aggfunc="nunique", fill_value=0)
+            z = z.reindex(index=range(7), fill_value=0)
+            xl, sub = [period_label(pd.Timestamp(x), "Неделя") for x in z.columns], "день недели × неделя"
+        fig = go.Figure(go.Heatmap(z=z.values, x=xl, y=WEEKDAYS, colorscale=PURPLE_SCALE, xgap=3, ygap=3, showscale=False,
+                                   hovertemplate="%{y} · %{x}<br><b>%{z}</b> заказов<extra></extra>"))
+        fig.update_yaxes(autorange="reversed")
+        fig.update_xaxes(type="category")
+        chart_title("Когда создают заказы", sub)
+        st.plotly_chart(style_fig(fig, 340), width="stretch")
+
+
 def page_summary(df):
+    overview_charts(df)
     ss = seller_summary(df)
     tot = pd.DataFrame([{
         C_SELLER: "Итого", "Заказов": ss["Заказов"].sum(), "Штук": ss["Штук"].sum(),
@@ -604,8 +822,9 @@ def page_summary(df):
         html_table(ss_full, total_row=True)
     with c2:
         fig = px.bar(ss.sort_values("Сумма, сум"), x="Сумма, сум", y=C_SELLER, orientation="h",
-                     color_discrete_sequence=[P["g1"]], text="Заказов")
-        fig.update_traces(texttemplate="%{text} зак.", textposition="outside")
+                     color="Сумма, сум", color_continuous_scale=[[0, "#CDB0FF"], [1, "#7000FF"]], text="Заказов")
+        fig.update_traces(texttemplate="%{text} зак.", textposition="outside", marker_cornerradius=8)
+        fig.update_coloraxes(showscale=False)
         fig.update_layout(yaxis_title=None, xaxis_title="Сумма, сум")
         st.plotly_chart(style_fig(fig, 330), width="stretch")
 
@@ -755,12 +974,17 @@ def main():
         st.stop()
 
     n_ord = f[C_ORDER].nunique()
+    ds = daily_series(f)
+
+    def sp(key):
+        return spark_svg(ds[key].values, key) if ds else ""
+
     k = st.columns(5)
-    k[0].markdown(kpi("📦", "Заказов", fmt(n_ord)), unsafe_allow_html=True)
-    k[1].markdown(kpi("🔢", "Штук", fmt(f[C_QTY].sum())), unsafe_allow_html=True)
-    k[2].markdown(kpi("💰", "Сумма, сум", fmt(f[C_SUM].sum())), unsafe_allow_html=True)
-    k[3].markdown(kpi("🏷️", "Продавцов", fmt(f[C_SELLER].nunique())), unsafe_allow_html=True)
-    k[4].markdown(kpi("🧮", "Средний чек, сум", fmt(f[C_SUM].sum() / max(n_ord, 1))), unsafe_allow_html=True)
+    k[0].markdown(kpi("📦", "Заказов", fmt(n_ord), sp("orders")), unsafe_allow_html=True)
+    k[1].markdown(kpi("🔢", "Штук", fmt(f[C_QTY].sum()), sp("qty")), unsafe_allow_html=True)
+    k[2].markdown(kpi("💰", "Сумма, сум", fmt(f[C_SUM].sum()), sp("sum")), unsafe_allow_html=True)
+    k[3].markdown(kpi("🏷️", "Продавцов", fmt(f[C_SELLER].nunique()), sp("sellers")), unsafe_allow_html=True)
+    k[4].markdown(kpi("🧮", "Средний чек, сум", fmt(f[C_SUM].sum() / max(n_ord, 1)), sp("avg")), unsafe_allow_html=True)
     st.write("")
 
     if page == PAGES[0]:
