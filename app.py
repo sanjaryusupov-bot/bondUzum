@@ -776,15 +776,19 @@ def overview_charts(df):
     with c3:
         stg = df.groupby(C_STAGE)[C_ORDER].nunique()
         stg = stg.reindex(sorted(stg.index, key=stage_key))
-        n = max(len(stg), 1)
-        cols = [COLORWAY[0] if n == 1 else
-                f"rgb({int(112 + (255 - 112) * i / (n - 1))},{int(0 + 61 * i / (n - 1))},{int(255 - 101 * i / (n - 1))})"
-                for i in range(n)]
-        fig = go.Figure(go.Funnel(y=[str(x) for x in stg.index], x=stg.values, marker=dict(color=cols),
-                                  textinfo="value+percent initial", textfont=dict(color="#FFFFFF"),
-                                  connector=dict(line=dict(color=P["line"]))))
-        fig.update_layout(yaxis_title=None)
-        chart_title("Воронка по этапам", "заказов")
+        total = max(int(stg.sum()), 1)
+        share = stg / total * 100
+        mx = max(float(stg.max()), 1.0)
+        cols = [f"rgba(112,0,255,{0.35 + 0.65 * v / mx:.2f})" for v in stg.values]
+        fig = go.Figure(go.Bar(
+            y=[str(x) for x in stg.index], x=stg.values, orientation="h",
+            marker=dict(color=cols, cornerradius=8),
+            text=[f"{fmt(v)} · {s:.1f}%" for v, s in zip(stg.values, share.values)],
+            textposition="outside", cliponaxis=False,
+            hovertemplate="%{y}<br><b>%{x:,.0f}</b> заказов<extra></extra>"))
+        fig.update_yaxes(autorange="reversed", title=None)
+        fig.update_xaxes(title=None, range=[0, mx * 1.28])
+        chart_title("Заказы по этапам", "доля от всех заказов")
         st.plotly_chart(style_fig(fig, 340), width="stretch")
     with c4:
         d["_wd"] = d[C_CREATED].dt.dayofweek
